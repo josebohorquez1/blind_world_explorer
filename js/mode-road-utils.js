@@ -258,9 +258,6 @@ const distances = [
               updateUi();
               break;
             }
-            if (attempt < maxRetries) {
-              await Utils.sleep(5000 * attempt);
-            }
             if (attempt === maxRetries && !success) {
               Utils.srAnnounce(
                 announcementsMount,

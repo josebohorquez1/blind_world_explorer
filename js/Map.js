@@ -21,7 +21,11 @@ import { Tile } from "./map-tile.js";
 import { Neighbor } from "./map-neighbor.js";
 import * as mapCache from "./map-cache.js";
 
-const OVERPASS_ENDPOINT = "https://overpass-api.de/api/interpreter";
+let OVERPASS_ENDPOINTS = [
+  "https://overpass-api.de/api/interpreter",
+  "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+  "https://overpass.nextgis.com/my-H6qxRpSjmAvWqGiGNWPrugtWYDgmrQUV/api/interpreter"
+];
 
 
 /**
@@ -62,17 +66,40 @@ export class IntersectionGraph {
    * @throws {Error}  On non-OK HTTP response
    */
   async _fetchOverpass(query) {
-    const response = await fetch(OVERPASS_ENDPOINT, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: `data=${encodeURIComponent(query)}`,
-    });
-    if (!response.ok) {
-      throw new Error(
-        `Overpass API error: ${response.status} ${response.statusText}`
-      );
+    for (const endpoint of OVERPASS_ENDPOINTS) {
+      const controler = new AbortController();
+      const timer = setTimeout(() => controler.abort(), 15000);
+      try {
+        const response = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: `data=${encodeURIComponent(query)}`,
+          signal: controler.signal
+        });
+        if (!response.ok) {
+          throw new Error(
+            `Overpass API error: ${response.status} ${response.statusText}`
+          );
+        }
+        const data = await response.json();
+        if (
+          !data ||
+          !Array.isArray(data.elements) ||
+          (typeof data.remark === "string" && data.remark.includes("runtime error"))
+        ) {
+            throw new Error(data?.remark || "Invalid Overpass response payload");
+        }
+        return data;
+      }
+      catch (err) {
+        console.error(`${endpoint}: ${err.message}`);
+      }
+      finally {
+        clearTimeout(timer);
+      }
     }
-    return response.json();
+    OVERPASS_ENDPOINTS = [OVERPASS_ENDPOINTS[OVERPASS_ENDPOINTS.length - 1], ...OVERPASS_ENDPOINTS.slice(0, -1)];
+    throw new Error(`All Overpass endpoints failed`);
   }
 
 /**
@@ -161,7 +188,7 @@ async loadTile(tile) {
     const box = tile.bbox;
 
     const query = `
-[out:json][timeout:60];
+[out:json][timeout:10];
 way["highway"]["highway"!~"bridleway|steps|corridor|sidewalk|track"]
 (${box.south},${box.west},${box.north},${box.east});
 out body;
@@ -486,9 +513,6 @@ async loadGraph(lat, lon, mount = null, maxRetries = 5) {
                 console.warn(
                     `Tile ${tile.key} failed (attempt ${attempt}/${maxRetries}).`
                 );
-                if (attempt < maxRetries) {
-                    await Utils.sleep(5000 * attempt); // Exponential backoff
-                }
             }
             loaded++;
             if (mount) this.announceLoadingProgress(mount, loaded, tileTotal);
